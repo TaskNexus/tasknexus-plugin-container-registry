@@ -1,0 +1,1 @@
+default_app_config = "tasknexus_container_registry.apps.ContainerRegistryConfig"
