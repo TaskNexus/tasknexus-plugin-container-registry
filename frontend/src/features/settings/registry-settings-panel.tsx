@@ -1,33 +1,44 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import {
   Badge,
   Button,
-  Card,
   Dialog,
   Drawer,
   EmptyState,
   Field,
   Input,
-  Loading,
+  Panel,
+  ResourceToolbar,
+  SecretField,
   SegmentedControl,
   Select,
+  SettingSwitch,
+  SettingsQueryGuard,
+  SettingsSection,
   StatusDot,
-  Switch,
+  Tabs,
   Textarea,
+  confirm,
   errorMessage,
   toast,
   useProjects,
   type PluginGeneralSettingsSectionProps,
+  type StatusDotTone,
 } from '@tasknexus/plugin-sdk'
 import {
-  providerDisplayLabel,
   registryApi,
   registryKeys,
   type RegistryInstanceItem,
   type RegistryInstancePayload,
   type RegistryProvider,
 } from '@/service/registry-api'
+
+type SettingsTab = 'instances' | 'bindings'
+type ProviderFilter = 'all' | RegistryProvider
+
+const FAILURE_MESSAGE_PATTERN = /失败|错误|异常|拒绝|超时|error|fail|denied|unauthorized|forbidden|timeout|refused/i
 
 type InstanceFormState = {
   name: string
@@ -83,10 +94,42 @@ function createInitialForm(instance?: RegistryInstanceItem): InstanceFormState {
   }
 }
 
+function parseNamespaceText(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function resolveInstanceStatusTone(instance: RegistryInstanceItem, testError?: string): StatusDotTone {
+  if (!instance.enabled) {
+    return 'disabled'
+  }
+  if (testError) {
+    return 'error'
+  }
+  if (!instance.last_checked_at) {
+    return 'disabled'
+  }
+  if (FAILURE_MESSAGE_PATTERN.test(instance.last_status_message)) {
+    return 'error'
+  }
+  return 'success'
+}
+
 export function RegistrySettingsPanel(_props: PluginGeneralSettingsSectionProps) {
+  const { t } = useTranslation('containerRegistrySettings')
   const queryClient = useQueryClient()
   const projectsQuery = useProjects()
   const projects = projectsQuery.data ?? []
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>('instances')
+  const [instanceSearch, setInstanceSearch] = useState('')
+  const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all')
+  const [bindingSearch, setBindingSearch] = useState('')
+
+  const [testingInstanceId, setTestingInstanceId] = useState<number | null>(null)
+  const [instanceTestErrors, setInstanceTestErrors] = useState<Record<number, string>>({})
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingInstance, setEditingInstance] = useState<RegistryInstanceItem | null>(null)
@@ -110,6 +153,10 @@ export function RegistrySettingsPanel(_props: PluginGeneralSettingsSectionProps)
 
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: registryKeys.all })
+  }
+
+  const refetchAll = () => {
+    void Promise.all([instancesQuery.refetch(), bindingsQuery.refetch()])
   }
 
   const saveInstanceMutation = useMutation({
@@ -142,37 +189,74 @@ export function RegistrySettingsPanel(_props: PluginGeneralSettingsSectionProps)
       return registryApi.createInstance(payload)
     },
     onSuccess: () => {
-      toast.success(editingInstance ? '镜像源配置已更新。' : '容器镜像源已接入。')
+      if (editingInstance) {
+        setInstanceTestErrors((current) => {
+          const next = { ...current }
+          delete next[editingInstance.id]
+          return next
+        })
+      }
+      toast.success(editingInstance ? t('instances.updatedSuccess') : t('instances.createdSuccess'))
       setDrawerOpen(false)
       refreshAll()
     },
-    onError: (error) => toast.error(errorMessage(error, '保存镜像源失败。')),
+    onError: (error) => toast.error(errorMessage(error, t('instances.saveFailed'))),
   })
 
   const testInstanceMutation = useMutation({
     mutationFn: (instanceId: number) => registryApi.testInstance(instanceId),
-    onSuccess: (result) => {
-      toast.success(`${result.message}（${result.latency_ms}ms）`)
+    onMutate: (instanceId) => {
+      setTestingInstanceId(instanceId)
+    },
+    onSuccess: (result, instanceId) => {
+      setInstanceTestErrors((current) => {
+        const next = { ...current }
+        delete next[instanceId]
+        return next
+      })
+      toast.success(
+        t('instances.testSuccess', {
+          message: result.message,
+          latency: result.latency_ms,
+        }),
+      )
       refreshAll()
     },
-    onError: (error) => toast.error(errorMessage(error, '镜像源连通性检测失败。')),
+    onError: (error, instanceId) => {
+      const message = errorMessage(error, t('instances.testFailed'))
+      setInstanceTestErrors((current) => ({ ...current, [instanceId]: message }))
+      toast.error(message)
+    },
+    onSettled: () => {
+      setTestingInstanceId(null)
+    },
   })
 
   const deleteInstanceMutation = useMutation({
     mutationFn: (instanceId: number) => registryApi.deleteInstance(instanceId),
     onSuccess: () => {
-      toast.success('已移除镜像源实例。')
+      toast.success(t('instances.deletedSuccess'))
       refreshAll()
     },
-    onError: (error) => toast.error(errorMessage(error, '移除镜像源失败。')),
+    onError: (error) => toast.error(errorMessage(error, t('instances.deleteFailed'))),
   })
+
+  const handleDeleteInstance = async (instance: RegistryInstanceItem) => {
+    const confirmed = await confirm({
+      title: t('instances.deleteConfirmTitle'),
+      description: t('instances.deleteConfirmDescription', { name: instance.name }),
+      confirmText: t('common.delete'),
+      cancelText: t('common.cancel'),
+      destructive: true,
+    })
+    if (confirmed) {
+      deleteInstanceMutation.mutate(instance.id)
+    }
+  }
 
   const createBindingMutation = useMutation({
     mutationFn: () => {
-      const namespaces = bindingNamespaces
-        .split(/[\n,]+/)
-        .map((item) => item.trim())
-        .filter(Boolean)
+      const namespaces = parseNamespaceText(bindingNamespaces)
       return registryApi.createBinding({
         project: Number(bindingProjectId),
         instance: Number(bindingInstanceId),
@@ -181,422 +265,660 @@ export function RegistrySettingsPanel(_props: PluginGeneralSettingsSectionProps)
       })
     },
     onSuccess: () => {
-      toast.success('项目镜像命名空间授权已添加。')
+      toast.success(t('bindings.createdSuccess'))
       setBindingDialogOpen(false)
       refreshAll()
     },
-    onError: (error) => toast.error(errorMessage(error, '添加授权失败。')),
+    onError: (error) => toast.error(errorMessage(error, t('bindings.createFailed'))),
   })
 
   const deleteBindingMutation = useMutation({
     mutationFn: (bindingId: number) => registryApi.deleteBinding(bindingId),
     onSuccess: () => {
-      toast.success('已撤销项目授权。')
+      toast.success(t('bindings.deletedSuccess'))
       refreshAll()
     },
-    onError: (error) => toast.error(errorMessage(error, '撤销授权失败。')),
+    onError: (error) => toast.error(errorMessage(error, t('bindings.deleteFailed'))),
   })
+
+  const handleRevokeBinding = async (bindingId: number, projectName: string, instanceName: string) => {
+    const confirmed = await confirm({
+      title: t('bindings.revokeConfirmTitle'),
+      description: t('bindings.revokeConfirmDescription', {
+        project: projectName,
+        instance: instanceName,
+      }),
+      confirmText: t('common.revoke'),
+      cancelText: t('common.cancel'),
+      destructive: true,
+    })
+    if (confirmed) {
+      deleteBindingMutation.mutate(bindingId)
+    }
+  }
+
+  const handleOpenCreateInstance = () => {
+    setEditingInstance(null)
+    setFormState(createInitialForm())
+    setDrawerOpen(true)
+  }
+
+  const handleOpenEditInstance = (instance: RegistryInstanceItem) => {
+    setEditingInstance(instance)
+    setFormState(createInitialForm(instance))
+    setDrawerOpen(true)
+  }
 
   const instances = instancesQuery.data ?? []
   const bindings = bindingsQuery.data ?? []
 
+  const handleOpenCreateBinding = () => {
+    setBindingProjectId(String(projects[0]?.id ?? ''))
+    setBindingInstanceId(String(instances[0]?.id ?? ''))
+    setBindingNamespaces(instances[0]?.default_namespace || '')
+    setBindingDefaultNamespace(instances[0]?.default_namespace || '')
+    setBindingDialogOpen(true)
+  }
+
+  const filteredInstances = useMemo(() => {
+    const keyword = instanceSearch.trim().toLowerCase()
+    return instances.filter((instance) => {
+      if (providerFilter !== 'all' && instance.provider !== providerFilter) {
+        return false
+      }
+      if (!keyword) {
+        return true
+      }
+      return (
+        instance.name.toLowerCase().includes(keyword) ||
+        instance.slug.toLowerCase().includes(keyword) ||
+        instance.endpoint.toLowerCase().includes(keyword) ||
+        instance.vpc_endpoint.toLowerCase().includes(keyword)
+      )
+    })
+  }, [instances, instanceSearch, providerFilter])
+
+  const filteredBindings = useMemo(() => {
+    const keyword = bindingSearch.trim().toLowerCase()
+    if (!keyword) {
+      return bindings
+    }
+    return bindings.filter(
+      (binding) =>
+        binding.project_name.toLowerCase().includes(keyword) ||
+        binding.instance_name.toLowerCase().includes(keyword) ||
+        binding.instance_slug.toLowerCase().includes(keyword) ||
+        binding.default_namespace.toLowerCase().includes(keyword) ||
+        binding.allowed_namespaces.some((pattern) => pattern.toLowerCase().includes(keyword)),
+    )
+  }, [bindings, bindingSearch])
+
+  const isInstanceFormValid =
+    Boolean(formState.name.trim()) &&
+    Boolean(formState.slug.trim()) &&
+    Boolean(formState.endpoint.trim()) &&
+    (formState.provider !== 'aliyun_acr_enterprise' || Boolean(formState.instance_id.trim())) &&
+    (formState.provider !== 'oci_v2' || Boolean(formState.registry_username.trim()))
+
+  const isBindingFormValid =
+    Boolean(bindingProjectId) &&
+    Boolean(bindingInstanceId) &&
+    parseNamespaceText(bindingNamespaces).length > 0
+
+  const isLoading = instancesQuery.isLoading || bindingsQuery.isLoading
+  const isError = instancesQuery.isError || bindingsQuery.isError
+  const queryError = instancesQuery.error ?? bindingsQuery.error
+
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-text-primary">已接入镜像源实例 ({instances.length})</h3>
-          <p className="mt-0.5 text-xs text-text-tertiary">
-            支持阿里云 ACR 个人版、企业版（EE）与标准 OCI Registry V2，凭据全部由平台密钥加密托管。
-          </p>
-        </div>
-        <Button
-          size="small"
-          onClick={() => {
-            setEditingInstance(null)
-            setFormState(createInitialForm())
-            setDrawerOpen(true)
-          }}
-        >
-          <span className="icon-[ri--add-line] mr-1 h-4 w-4" />
-          接入镜像源
-        </Button>
-      </div>
-
-      {instancesQuery.isLoading ? (
-        <Loading label="正在加载镜像源实例..." />
-      ) : instances.length === 0 ? (
-        <EmptyState
-          icon="icon-[ri--box-3-line]"
-          title="尚未接入任何容器镜像源"
-          description="点击右上角「接入镜像源」，支持阿里云 ACR 个人版、企业版与标准 OCI 仓库。"
+    <SettingsQueryGuard
+      isLoading={isLoading}
+      isError={isError}
+      error={queryError}
+      errorTitle={t('common.loadFailed')}
+      onRetry={refetchAll}
+    >
+      <div className="flex flex-col gap-5">
+        <Tabs
+          value={activeTab}
+          onChange={setActiveTab}
+          items={[
+            {
+              value: 'instances',
+              label: t('tabs.instances'),
+              icon: 'icon-[ri--box-3-line]',
+              badge: (
+                <Badge tone="gray" size="small" className="tabular-nums">
+                  {instances.length}
+                </Badge>
+              ),
+            },
+            {
+              value: 'bindings',
+              label: t('tabs.bindings'),
+              icon: 'icon-[ri--shield-keyhole-line]',
+              badge: (
+                <Badge tone="gray" size="small" className="tabular-nums">
+                  {bindings.length}
+                </Badge>
+              ),
+            },
+          ]}
         />
-      ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {instances.map((instance) => (
-            <Card key={instance.id} className="flex flex-col justify-between gap-3 p-4">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-text-primary">{instance.name}</span>
-                    <Badge
-                      tone={
-                        instance.provider === 'aliyun_acr_enterprise'
-                          ? 'blue'
-                          : instance.provider === 'aliyun_acr_personal'
-                            ? 'orange'
-                            : 'gray'
-                      }
-                      size="small"
-                    >
-                      {providerDisplayLabel(instance.provider)}
-                    </Badge>
-                    {instance.is_default ? (
-                      <Badge tone="blue" size="small">
-                        默认源
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="small"
-                      variant="secondary"
-                      loading={testInstanceMutation.isPending}
-                      onClick={() => testInstanceMutation.mutate(instance.id)}
-                    >
-                      测试连通
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="ghost"
-                      onClick={() => {
-                        setEditingInstance(instance)
-                        setFormState(createInitialForm(instance))
-                        setDrawerOpen(true)
-                      }}
-                    >
-                      编辑
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="ghost"
-                      tone="destructive"
-                      onClick={() => deleteInstanceMutation.mutate(instance.id)}
-                    >
-                      删除
-                    </Button>
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
-                  <StatusDot tone={instance.last_checked_at ? 'success' : 'disabled'} />
-                  <span>{instance.last_status_message || '尚未探测'}</span>
-                  {instance.last_latency_ms !== null ? <span>· {instance.last_latency_ms}ms</span> : null}
-                </div>
-
-                <div className="text-xs text-text-tertiary">
-                  Endpoint: {instance.endpoint}
-                  {instance.vpc_endpoint ? ` · VPC: ${instance.vpc_endpoint}` : ''}
-                </div>
-                {instance.instance_id ? (
-                  <div className="text-xs text-text-tertiary">
-                    Instance ID: {instance.instance_id} · {instance.region_id}
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {instance.has_access_key ? (
-                    <Badge tone="green" size="small">
-                      RAM AK/SK 加密托管 · 支持 1h 临时 Token
-                    </Badge>
-                  ) : null}
-                  {instance.has_registry_password ? (
-                    <Badge tone="gray" size="small">
-                      Registry 账密已配置
-                    </Badge>
-                  ) : null}
-                  <Badge tone="gray" size="small">
-                    已授权 {instance.project_binding_count} 个项目
-                  </Badge>
-                </div>
-              </div>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      <Card className="overflow-hidden">
-        <div className="flex items-center justify-between border-b border-divider-regular px-4 py-3">
-          <div>
-            <h3 className="text-sm font-semibold text-text-primary">项目命名空间授权矩阵</h3>
-            <p className="mt-0.5 text-xs text-text-tertiary">
-              控制各项目可见与可操作的镜像命名空间（支持精确名与 * 通配前缀）。
-            </p>
-          </div>
-          <Button
-            size="small"
-            variant="secondary"
-            disabled={instances.length === 0 || projects.length === 0}
-            onClick={() => {
-              setBindingProjectId(String(projects[0]?.id ?? ''))
-              setBindingInstanceId(String(instances[0]?.id ?? ''))
-              setBindingNamespaces(instances[0]?.default_namespace || '')
-              setBindingDefaultNamespace(instances[0]?.default_namespace || '')
-              setBindingDialogOpen(true)
-            }}
-          >
-            + 添加项目授权
-          </Button>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-divider-regular bg-background-section text-text-tertiary">
-                <th className="px-4 py-2.5 font-medium">所属项目</th>
-                <th className="px-4 py-2.5 font-medium">授权镜像源</th>
-                <th className="px-4 py-2.5 font-medium">允许的命名空间</th>
-                <th className="px-4 py-2.5 font-medium">默认命名空间</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bindings.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-text-tertiary">
-                    尚未配置项目命名空间授权。
-                  </td>
-                </tr>
-              ) : (
-                bindings.map((binding) => (
-                  <tr key={binding.id} className="border-b border-divider-subtle">
-                    <td className="px-4 py-3 font-medium text-text-primary">{binding.project_name}</td>
-                    <td className="px-4 py-3 text-text-primary">{binding.instance_name}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {binding.allowed_namespaces.map((pattern) => (
-                          <Badge key={pattern} tone="gray" size="small">
-                            {pattern}
-                          </Badge>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-text-secondary">{binding.default_namespace || '-'}</td>
-                    <td className="px-4 py-3 text-right">
-                      <Button
-                        size="small"
-                        variant="ghost"
-                        tone="destructive"
-                        onClick={() => deleteBindingMutation.mutate(binding.id)}
-                      >
-                        撤销
-                      </Button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-      <Drawer
-        open={drawerOpen}
-        onOpenChange={setDrawerOpen}
-        title={editingInstance ? `编辑镜像源 · ${editingInstance.name}` : '接入容器镜像源'}
-        description="支持阿里云 ACR 个人版、企业版（EE）与标准 OCI Registry，凭据加密存储永不回传明文。"
-        width={520}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setDrawerOpen(false)}>
-              取消
-            </Button>
-            <Button loading={saveInstanceMutation.isPending} onClick={() => saveInstanceMutation.mutate()}>
-              保存镜像源
-            </Button>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="实例名称" required>
-              <Input
-                value={formState.name}
-                onChange={(event) => setFormState((current) => ({ ...current, name: event.target.value }))}
-                placeholder="例如：阿里云杭州个人版"
-              />
-            </Field>
-            <Field label="唯一标识（slug）" required>
-              <Input
-                value={formState.slug}
-                onChange={(event) => setFormState((current) => ({ ...current, slug: event.target.value }))}
-                placeholder="例如：aliyun-cn-hangzhou"
-              />
-            </Field>
-          </div>
-
-          <Field label="镜像源类型（Provider）">
-            <SegmentedControl
-              value={formState.provider}
-              onChange={(value) => setFormState((current) => ({ ...current, provider: value }))}
-              options={[
-                { value: 'aliyun_acr_personal', label: '阿里云个人版' },
-                { value: 'aliyun_acr_enterprise', label: '阿里云企业版 EE' },
-                { value: 'oci_v2', label: '标准 OCI V2' },
-              ]}
+        {activeTab === 'instances' ? (
+          <div className="flex flex-col gap-4">
+            <ResourceToolbar
+              search={instanceSearch}
+              onSearchChange={setInstanceSearch}
+              searchPlaceholder={t('instances.searchPlaceholder')}
+              filters={
+                <SegmentedControl
+                  size="small"
+                  value={providerFilter}
+                  onChange={setProviderFilter}
+                  options={[
+                    { value: 'all', label: t('common.all') },
+                    { value: 'aliyun_acr_personal', label: t('providers.shortPersonal') },
+                    { value: 'aliyun_acr_enterprise', label: t('providers.shortEnterprise') },
+                    { value: 'oci_v2', label: t('providers.shortOci') },
+                  ]}
+                />
+              }
+              summary={t('instances.summary', { count: filteredInstances.length, total: instances.length })}
+              actions={
+                <Button size="small" variant="primary" onClick={handleOpenCreateInstance}>
+                  <span className="icon-[ri--add-line] size-4" />
+                  {t('instances.connectAction')}
+                </Button>
+              }
             />
-          </Field>
 
-          {formState.provider !== 'oci_v2' ? (
+            {instances.length === 0 ? (
+              <EmptyState
+                icon="icon-[ri--box-3-line]"
+                title={t('instances.emptyTitle')}
+                description={t('instances.emptyDescription')}
+                action={
+                  <Button size="small" variant="primary" onClick={handleOpenCreateInstance}>
+                    <span className="icon-[ri--add-line] size-4" />
+                    {t('instances.connectAction')}
+                  </Button>
+                }
+              />
+            ) : filteredInstances.length === 0 ? (
+              <EmptyState
+                icon="icon-[ri--search-line]"
+                title={t('instances.filteredEmptyTitle')}
+                description={t('instances.filteredEmptyDescription')}
+                action={
+                  <Button
+                    size="small"
+                    variant="secondary"
+                    onClick={() => {
+                      setInstanceSearch('')
+                      setProviderFilter('all')
+                    }}
+                  >
+                    {t('common.resetFilter')}
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {filteredInstances.map((instance) => {
+                  const testError = instanceTestErrors[instance.id]
+                  const statusTone = resolveInstanceStatusTone(instance, testError)
+                  return (
+                    <Panel key={instance.id} className="flex flex-col justify-between gap-3 p-4">
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-text-primary system-sm-semibold">{instance.name}</span>
+                              <Badge
+                                tone={
+                                  instance.provider === 'aliyun_acr_enterprise'
+                                    ? 'blue'
+                                    : instance.provider === 'aliyun_acr_personal'
+                                      ? 'orange'
+                                      : 'gray'
+                                }
+                                size="small"
+                              >
+                                {t(`providers.${instance.provider}`)}
+                              </Badge>
+                              {instance.is_default ? (
+                                <Badge tone="blue" size="small">
+                                  {t('instances.defaultBadge')}
+                                </Badge>
+                              ) : null}
+                              {!instance.enabled ? (
+                                <Badge tone="red" size="small">
+                                  {t('instances.disabledBadge')}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <span className="text-text-tertiary system-xs-regular">{instance.slug}</span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              loading={testingInstanceId === instance.id}
+                              onClick={() => testInstanceMutation.mutate(instance.id)}
+                            >
+                              {t('instances.testAction')}
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              onClick={() => handleOpenEditInstance(instance)}
+                            >
+                              {t('common.edit')}
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              tone="destructive"
+                              onClick={() => void handleDeleteInstance(instance)}
+                            >
+                              {t('common.delete')}
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-text-secondary system-xs-regular">
+                          <StatusDot tone={statusTone} />
+                          {!instance.enabled ? (
+                            <span className="text-text-tertiary">{t('instances.disabledStatus')}</span>
+                          ) : testError ? (
+                            <span className="text-text-destructive">{testError}</span>
+                          ) : (
+                            <>
+                              <span className={statusTone === 'error' ? 'text-text-destructive' : undefined}>
+                                {instance.last_status_message || t('instances.notProbed')}
+                              </span>
+                              {instance.last_latency_ms !== null ? (
+                                <span className="tabular-nums">· {instance.last_latency_ms}ms</span>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+
+                        <div className="truncate text-text-tertiary system-xs-regular">
+                          {t('instances.endpointLabel', { endpoint: instance.endpoint })}
+                          {instance.vpc_endpoint ? t('instances.vpcSuffix', { vpc: instance.vpc_endpoint }) : ''}
+                        </div>
+                        {instance.instance_id ? (
+                          <div className="text-text-tertiary system-xs-regular">
+                            {t('instances.instanceIdLabel', {
+                              instanceId: instance.instance_id,
+                              region: instance.region_id,
+                            })}
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {instance.has_access_key ? (
+                            <Badge tone="green" size="small">
+                              {t('instances.ramBadge')}
+                            </Badge>
+                          ) : null}
+                          {instance.has_registry_password ? (
+                            <Badge tone="gray" size="small">
+                              {t('instances.passwordBadge')}
+                            </Badge>
+                          ) : null}
+                          <Badge tone="gray" size="small" className="tabular-nums">
+                            {t('instances.bindingCount', { count: instance.project_binding_count })}
+                          </Badge>
+                        </div>
+                      </div>
+                    </Panel>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {activeTab === 'bindings' ? (
+          <div className="flex flex-col gap-4">
+            <ResourceToolbar
+              search={bindingSearch}
+              onSearchChange={setBindingSearch}
+              searchPlaceholder={t('bindings.searchPlaceholder')}
+              summary={t('bindings.summary', { count: filteredBindings.length })}
+              actions={
+                <Button
+                  size="small"
+                  variant="primary"
+                  disabled={instances.length === 0 || projects.length === 0}
+                  onClick={handleOpenCreateBinding}
+                >
+                  <span className="icon-[ri--add-line] size-4" />
+                  {t('bindings.addAction')}
+                </Button>
+              }
+            />
+
+            <SettingsSection
+              icon="icon-[ri--shield-keyhole-line]"
+              iconTone="accent"
+              title={t('bindings.sectionTitle')}
+              description={t('bindings.sectionDescription')}
+              badge={
+                <Badge tone="gray" size="small" className="tabular-nums">
+                  {filteredBindings.length}
+                </Badge>
+              }
+              noPadding
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-divider-regular bg-background-section text-text-tertiary system-xs-medium">
+                      <th className="px-5 py-2.5">{t('bindings.colProject')}</th>
+                      <th className="px-4 py-2.5">{t('bindings.colInstance')}</th>
+                      <th className="px-4 py-2.5">{t('bindings.colNamespaces')}</th>
+                      <th className="px-4 py-2.5">{t('bindings.colDefaultNamespace')}</th>
+                      <th className="px-5 py-2.5 text-right">{t('bindings.colActions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredBindings.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-5 py-10 text-center text-text-tertiary system-xs-regular"
+                        >
+                          {bindings.length === 0 ? t('bindings.emptyText') : t('bindings.filteredEmptyText')}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredBindings.map((binding) => (
+                        <tr key={binding.id} className="border-b border-divider-subtle last:border-b-0">
+                          <td className="px-5 py-3 text-text-primary system-sm-medium">
+                            {binding.project_name}
+                          </td>
+                          <td className="px-4 py-3 text-text-primary system-xs-medium">
+                            {binding.instance_name}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap gap-1">
+                              {binding.allowed_namespaces.map((pattern) => (
+                                <Badge key={pattern} tone="gray" size="small">
+                                  {pattern}
+                                </Badge>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-text-secondary system-xs-regular">
+                            {binding.default_namespace || '-'}
+                          </td>
+                          <td className="px-5 py-3 text-right">
+                            <Button
+                              size="small"
+                              variant="ghost"
+                              tone="destructive"
+                              onClick={() =>
+                                void handleRevokeBinding(binding.id, binding.project_name, binding.instance_name)
+                              }
+                            >
+                              {t('common.revoke')}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </SettingsSection>
+          </div>
+        ) : null}
+
+        <Drawer
+          open={drawerOpen}
+          onOpenChange={setDrawerOpen}
+          title={
+            editingInstance
+              ? t('instanceDrawer.editTitle', { name: editingInstance.name })
+              : t('instanceDrawer.createTitle')
+          }
+          description={t('instanceDrawer.description')}
+          width={560}
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDrawerOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!isInstanceFormValid}
+                loading={saveInstanceMutation.isPending}
+                onClick={() => saveInstanceMutation.mutate()}
+              >
+                {t('instanceDrawer.saveAction')}
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="阿里云地域（Region ID）">
+              <Field label={t('instanceDrawer.nameLabel')} required>
                 <Input
-                  value={formState.region_id}
-                  onChange={(event) => setFormState((current) => ({ ...current, region_id: event.target.value }))}
-                  placeholder="cn-hangzhou"
+                  value={formState.name}
+                  onChange={(event) => setFormState((current) => ({ ...current, name: event.target.value }))}
+                  placeholder={t('instanceDrawer.namePlaceholder')}
                 />
               </Field>
-              {formState.provider === 'aliyun_acr_enterprise' ? (
-                <Field label="企业版实例 ID（InstanceId）" required>
+              <Field label={t('instanceDrawer.slugLabel')} required>
+                <Input
+                  value={formState.slug}
+                  onChange={(event) => setFormState((current) => ({ ...current, slug: event.target.value }))}
+                  placeholder={t('instanceDrawer.slugPlaceholder')}
+                />
+              </Field>
+            </div>
+
+            <Field label={t('instanceDrawer.providerLabel')}>
+              <SegmentedControl
+                value={formState.provider}
+                onChange={(value) => setFormState((current) => ({ ...current, provider: value }))}
+                options={[
+                  { value: 'aliyun_acr_personal', label: t('instanceDrawer.providerPersonalOption') },
+                  { value: 'aliyun_acr_enterprise', label: t('instanceDrawer.providerEnterpriseOption') },
+                  { value: 'oci_v2', label: t('instanceDrawer.providerOciOption') },
+                ]}
+              />
+            </Field>
+
+            {formState.provider !== 'oci_v2' ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label={t('instanceDrawer.regionLabel')}>
                   <Input
-                    value={formState.instance_id}
-                    onChange={(event) => setFormState((current) => ({ ...current, instance_id: event.target.value }))}
-                    placeholder="cri-xxxxxxxx"
+                    value={formState.region_id}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, region_id: event.target.value }))
+                    }
+                    placeholder="cn-hangzhou"
                   />
                 </Field>
-              ) : null}
-            </div>
-          ) : null}
+                {formState.provider === 'aliyun_acr_enterprise' ? (
+                  <Field label={t('instanceDrawer.instanceIdLabel')} required>
+                    <Input
+                      value={formState.instance_id}
+                      onChange={(event) =>
+                        setFormState((current) => ({ ...current, instance_id: event.target.value }))
+                      }
+                      placeholder={t('instanceDrawer.instanceIdPlaceholder')}
+                    />
+                  </Field>
+                ) : null}
+              </div>
+            ) : null}
 
-          <Field label="公网 Endpoint 域名" required>
-            <Input
-              value={formState.endpoint}
-              onChange={(event) => setFormState((current) => ({ ...current, endpoint: event.target.value }))}
-              placeholder="registry.cn-hangzhou.aliyuncs.com"
-            />
-          </Field>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="VPC 内网 Endpoint（可选）">
+            <Field label={t('instanceDrawer.endpointLabel')} required>
               <Input
-                value={formState.vpc_endpoint}
-                onChange={(event) => setFormState((current) => ({ ...current, vpc_endpoint: event.target.value }))}
-                placeholder="registry-vpc.cn-hangzhou.aliyuncs.com"
+                value={formState.endpoint}
+                onChange={(event) => setFormState((current) => ({ ...current, endpoint: event.target.value }))}
+                placeholder="registry.cn-hangzhou.aliyuncs.com"
               />
             </Field>
-            <Field label="默认命名空间">
-              <Input
-                value={formState.default_namespace}
-                onChange={(event) =>
-                  setFormState((current) => ({ ...current, default_namespace: event.target.value }))
-                }
-                placeholder="例如：gem_private"
-              />
-            </Field>
-          </div>
-
-          {formState.provider !== 'oci_v2' ? (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="RAM AccessKey ID">
+              <Field label={t('instanceDrawer.vpcEndpointLabel')}>
                 <Input
-                  value={formState.access_key_id}
-                  onChange={(event) => setFormState((current) => ({ ...current, access_key_id: event.target.value }))}
-                  placeholder={editingInstance?.has_access_key ? '已加密存储，留空不变' : 'LTAI...'}
+                  value={formState.vpc_endpoint}
+                  onChange={(event) =>
+                    setFormState((current) => ({ ...current, vpc_endpoint: event.target.value }))
+                  }
+                  placeholder="registry-vpc.cn-hangzhou.aliyuncs.com"
                 />
               </Field>
-              <Field label="RAM AccessKey Secret">
+              <Field label={t('instanceDrawer.defaultNamespaceLabel')}>
                 <Input
-                  type="password"
-                  value={formState.access_key_secret}
+                  value={formState.default_namespace}
                   onChange={(event) =>
-                    setFormState((current) => ({ ...current, access_key_secret: event.target.value }))
+                    setFormState((current) => ({ ...current, default_namespace: event.target.value }))
                   }
-                  placeholder={editingInstance?.has_access_key ? '已加密存储，留空不变' : '输入 Secret'}
+                  placeholder={t('instanceDrawer.defaultNamespacePlaceholder')}
                 />
               </Field>
             </div>
-          ) : null}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="Registry 用户名（可选 / OCI V2 必填）">
-              <Input
-                value={formState.registry_username}
-                onChange={(event) =>
-                  setFormState((current) => ({ ...current, registry_username: event.target.value }))
+            {formState.provider !== 'oci_v2' ? (
+              <div className="flex flex-col gap-3">
+                <Field label={t('instanceDrawer.accessKeyIdLabel')}>
+                  <Input
+                    value={formState.access_key_id}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, access_key_id: event.target.value }))
+                    }
+                    placeholder={
+                      editingInstance?.has_access_key
+                        ? t('instanceDrawer.accessKeyIdConfiguredPlaceholder')
+                        : 'LTAI...'
+                    }
+                  />
+                </Field>
+                <SecretField
+                  label={t('instanceDrawer.accessKeySecretLabel')}
+                  value={formState.access_key_secret}
+                  configured={editingInstance?.has_access_key}
+                  placeholder={
+                    editingInstance?.has_access_key
+                      ? t('instanceDrawer.accessKeySecretConfiguredPlaceholder')
+                      : t('instanceDrawer.accessKeySecretPlaceholder')
+                  }
+                  onChange={(value) =>
+                    setFormState((current) => ({ ...current, access_key_secret: value }))
+                  }
+                />
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-3">
+              <Field
+                label={
+                  formState.provider === 'oci_v2'
+                    ? t('instanceDrawer.usernameLabel')
+                    : t('instanceDrawer.usernameOptionalLabel')
                 }
-              />
-            </Field>
-            <Field label="Registry 密码 / Token（可选）">
-              <Input
-                type="password"
+                required={formState.provider === 'oci_v2'}
+              >
+                <Input
+                  value={formState.registry_username}
+                  onChange={(event) =>
+                    setFormState((current) => ({ ...current, registry_username: event.target.value }))
+                  }
+                />
+              </Field>
+              <SecretField
+                label={t('instanceDrawer.passwordLabel')}
                 value={formState.registry_password}
-                onChange={(event) =>
-                  setFormState((current) => ({ ...current, registry_password: event.target.value }))
+                configured={editingInstance?.has_registry_password}
+                placeholder={
+                  editingInstance?.has_registry_password
+                    ? t('instanceDrawer.passwordConfiguredPlaceholder')
+                    : t('instanceDrawer.passwordPlaceholder')
                 }
-                placeholder={editingInstance?.has_registry_password ? '已加密存储，留空不变' : '输入访问密码'}
+                onChange={(value) =>
+                  setFormState((current) => ({ ...current, registry_password: value }))
+                }
+              />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <SettingSwitch
+                compact
+                title={t('instanceDrawer.verifySslTitle')}
+                checked={formState.verify_ssl}
+                onChange={(checked) => setFormState((current) => ({ ...current, verify_ssl: checked }))}
+              />
+              <SettingSwitch
+                compact
+                title={t('instanceDrawer.isDefaultTitle')}
+                checked={formState.is_default}
+                onChange={(checked) => setFormState((current) => ({ ...current, is_default: checked }))}
+              />
+            </div>
+          </div>
+        </Drawer>
+
+        <Dialog
+          open={bindingDialogOpen}
+          onOpenChange={setBindingDialogOpen}
+          title={t('bindingDialog.title')}
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setBindingDialogOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!isBindingFormValid}
+                loading={createBindingMutation.isPending}
+                onClick={() => createBindingMutation.mutate()}
+              >
+                {t('bindingDialog.confirmAction')}
+              </Button>
+            </div>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <Field label={t('bindingDialog.projectLabel')} required>
+              <Select
+                value={bindingProjectId}
+                onChange={(value) => setBindingProjectId(String(value))}
+                options={projects.map((project) => ({ value: String(project.id), label: project.name }))}
+              />
+            </Field>
+            <Field label={t('bindingDialog.instanceLabel')} required>
+              <Select
+                value={bindingInstanceId}
+                onChange={(value) => setBindingInstanceId(String(value))}
+                options={instances.map((item) => ({ value: String(item.id), label: item.name }))}
+              />
+            </Field>
+            <Field label={t('bindingDialog.namespacesLabel')} required>
+              <Textarea
+                rows={3}
+                value={bindingNamespaces}
+                onChange={(event) => setBindingNamespaces(event.target.value)}
+                placeholder={t('bindingDialog.namespacesPlaceholder')}
+              />
+            </Field>
+            <Field label={t('bindingDialog.defaultNamespaceLabel')}>
+              <Input
+                value={bindingDefaultNamespace}
+                onChange={(event) => setBindingDefaultNamespace(event.target.value)}
               />
             </Field>
           </div>
-
-          <div className="flex flex-col gap-2.5 rounded-lg border border-divider-regular bg-background-section p-3">
-            <Switch
-              checked={formState.verify_ssl}
-              onChange={(checked) => setFormState((current) => ({ ...current, verify_ssl: checked }))}
-              label="校验 HTTPS TLS 证书"
-            />
-            <Switch
-              checked={formState.is_default}
-              onChange={(checked) => setFormState((current) => ({ ...current, is_default: checked }))}
-              label="设为平台默认镜像源"
-            />
-          </div>
-        </div>
-      </Drawer>
-
-      <Dialog
-        open={bindingDialogOpen}
-        onOpenChange={setBindingDialogOpen}
-        title="添加项目镜像命名空间授权"
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setBindingDialogOpen(false)}>
-              取消
-            </Button>
-            <Button loading={createBindingMutation.isPending} onClick={() => createBindingMutation.mutate()}>
-              确认授权
-            </Button>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-3">
-          <Field label="目标项目" required>
-            <Select
-              value={bindingProjectId}
-              onChange={(value) => setBindingProjectId(String(value))}
-              options={projects.map((project) => ({ value: String(project.id), label: project.name }))}
-            />
-          </Field>
-          <Field label="镜像源实例" required>
-            <Select
-              value={bindingInstanceId}
-              onChange={(value) => setBindingInstanceId(String(value))}
-              options={instances.map((item) => ({ value: String(item.id), label: item.name }))}
-            />
-          </Field>
-          <Field label="允许的命名空间（逗号或换行分隔，支持 * 通配）" required>
-            <Textarea
-              rows={3}
-              value={bindingNamespaces}
-              onChange={(event) => setBindingNamespaces(event.target.value)}
-              placeholder="例如：gem_private, game-*"
-            />
-          </Field>
-          <Field label="默认命名空间">
-            <Input
-              value={bindingDefaultNamespace}
-              onChange={(event) => setBindingDefaultNamespace(event.target.value)}
-            />
-          </Field>
-        </div>
-      </Dialog>
-    </div>
+        </Dialog>
+      </div>
+    </SettingsQueryGuard>
   )
 }
