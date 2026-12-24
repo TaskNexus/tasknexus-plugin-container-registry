@@ -464,7 +464,7 @@ export function RegistrySettingsPanel(_props: PluginGeneralSettingsSectionProps)
                 }
               />
             ) : (
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 2xl:grid-cols-3">
                 {filteredInstances.map((instance) => {
                   const testError = instanceTestErrors[instance.id]
                   const statusTone = resolveInstanceStatusTone(instance, testError)

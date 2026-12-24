@@ -63,11 +63,11 @@ export function RegistryProjectSettingsPanel({ projectId }: PluginProjectSetting
             description={t('project.emptyDescription')}
           />
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 2xl:grid-cols-3">
             {bindings.map((binding) => (
               <Panel
                 key={binding.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-4"
+                className="flex flex-col justify-between gap-3 p-4"
               >
                 <div className="flex min-w-0 flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2">

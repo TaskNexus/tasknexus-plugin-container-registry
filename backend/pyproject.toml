@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tasknexus-plugin-container-registry"
-version = "0.2.0"
+version = "0.2.1"
 description = "TaskNexus 容器镜像中心插件（首批支持阿里云 ACR 个人版与企业版及标准 OCI Registry）"
 requires-python = ">=3.11"
 dependencies = []

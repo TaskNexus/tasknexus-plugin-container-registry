@@ -1,7 +1,7 @@
 {
   "id": "container_registry",
   "name": "容器镜像中心",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "通用容器镜像存储管理底座（Adapter 架构），首批完整支持阿里云 ACR 个人版与企业版（EE）及标准 OCI Registry，提供多源加密托管、1h 临时登录凭据签发、镜像层体积分析、K8s 线上引用防误删与 PullSecret 同步、安全清理保留策略、Push Webhook 自动触发、工作流组件与 AI MCP 工具。",
   "author": "TaskNexus",
   "homepage": "https://github.com/TaskNexus/tasknexus-plugin-container-registry",
