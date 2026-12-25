@@ -31,7 +31,7 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
 
 
 def _resolve_task_context(parent_data: DataObject):
-    root_pipeline_id = parent_data.get_one_of_inputs("root_pipeline_id")
+    root_pipeline_id = parent_data.get_one_of_inputs("tn_pipeline_id") or parent_data.get_one_of_inputs("root_pipeline_id")
     if not root_pipeline_id:
         return None, None, None
     task = (
