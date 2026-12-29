@@ -1,7 +1,7 @@
 {
   "id": "container_registry",
   "name": "容器镜像中心",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "通用容器镜像存储管理底座（Adapter 架构），首批完整支持阿里云 ACR 个人版与企业版（EE）及标准 OCI Registry，提供多源加密托管、1h 临时登录凭据签发、镜像层体积分析、K8s 线上引用防误删与 PullSecret 同步、安全清理保留策略、Push Webhook 自动触发、工作流组件与 AI MCP 工具。",
   "author": "TaskNexus",
   "homepage": "https://github.com/TaskNexus/tasknexus-plugin-container-registry",
@@ -43,6 +43,45 @@
     "container_registry.delete": "MAINTAINER",
     "container_registry.manage": "OWNER"
   },
+  "permission_groups": [
+    {
+      "key": "container_registry",
+      "label_zh": "容器镜像中心",
+      "label_en": "Container Registry",
+      "permissions": [
+        {
+          "key": "container_registry.view",
+          "default_role": "REPORTER",
+          "label_zh": "浏览镜像源、仓库、Tag、层分析与安全扫描",
+          "label_en": "Browse registries, repositories, tags, layers, and scans"
+        },
+        {
+          "key": "container_registry.pull_token",
+          "default_role": "DEVELOPER",
+          "label_zh": "签发临时拉取/推送登录凭据",
+          "label_en": "Issue temporary pull/push credentials"
+        },
+        {
+          "key": "container_registry.operate",
+          "default_role": "DEVELOPER",
+          "label_zh": "执行零下载 Retag 晋升与同步 K8s PullSecret",
+          "label_en": "Retag images and sync K8s imagePullSecrets"
+        },
+        {
+          "key": "container_registry.delete",
+          "default_role": "MAINTAINER",
+          "label_zh": "删除镜像 Tag 与执行保留清理策略",
+          "label_en": "Delete image tags and execute retention cleanup"
+        },
+        {
+          "key": "container_registry.manage",
+          "default_role": "OWNER",
+          "label_zh": "管理镜像源实例、项目命名空间授权、清理策略与 Push Webhook",
+          "label_en": "Manage registry instances, namespace bindings, retention policies, and webhooks"
+        }
+      ]
+    }
+  ],
   "services": [
     "registry.images",
     "registry.auth"
@@ -53,102 +92,477 @@
   "components": [
     {
       "code": "registry_get_auth_token",
-      "name": "获取镜像仓库认证令牌",
-      "category": "DevOps",
-      "version": "0.3.3",
-      "description": "获取 OCI/ACR 拉取与推送凭据"
+      "name": "镜像中心 · 签发临时登录凭据",
+      "category": "容器镜像",
+      "version": "0.3.4",
+      "description": "动态签发阿里云 ACR 1 小时短期登录用户名与 Token，替代静态明文密码。",
+      "inputs_schema": {
+        "type": "object",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID，留空使用默认实例"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "description": "公网域名"
+          },
+          "vpc_endpoint": {
+            "type": "string",
+            "description": "VPC 内网域名"
+          },
+          "username": {
+            "type": "string",
+            "description": "登录用户名"
+          },
+          "token": {
+            "type": "string",
+            "description": "1h 临时登录 Token"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "ISO8601 过期时间"
+          }
+        }
+      }
     },
     {
       "code": "registry_verify_image",
-      "name": "校验镜像清单与平台",
-      "category": "DevOps",
-      "version": "0.3.3",
-      "description": "检查镜像标签存在性与摘要"
+      "name": "镜像中心 · 校验镜像与门禁",
+      "category": "容器镜像",
+      "version": "0.3.4",
+      "description": "校验目标镜像存在性、架构匹配与（企业版）高危漏洞门禁，输出不可变 Digest。",
+      "inputs_schema": {
+        "type": "object",
+        "required": [
+          "repository",
+          "tag"
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "镜像命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "镜像仓库名"
+          },
+          "tag": {
+            "type": "string",
+            "description": "镜像 Tag"
+          },
+          "required_platform": {
+            "type": "string",
+            "description": "可选，如 linux/amd64"
+          },
+          "fail_on_high_cve": {
+            "type": "boolean",
+            "description": "企业版存在高危漏洞时是否失败"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "image_uri": {
+            "type": "string",
+            "description": "完整镜像地址"
+          },
+          "digest": {
+            "type": "string",
+            "description": "不可变 SHA256 Digest"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "压缩体积（字节）"
+          },
+          "platforms": {
+            "type": "string",
+            "description": "JSON 架构列表"
+          }
+        }
+      }
     },
     {
       "code": "registry_retag_image",
-      "name": "镜像重新打标",
-      "category": "DevOps",
-      "version": "0.3.3",
-      "description": "通过 OCI v2 清单复制为镜像打新标签"
+      "name": "镜像中心 · 零下载 Retag 晋升",
+      "category": "容器镜像",
+      "version": "0.3.4",
+      "description": "通过 OCI Manifest API 在服务端直接复制镜像打新 Tag，无需拉取重推。",
+      "inputs_schema": {
+        "type": "object",
+        "required": [
+          "repository",
+          "source_tag",
+          "target_tag"
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "镜像命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "镜像仓库名"
+          },
+          "source_tag": {
+            "type": "string",
+            "description": "源 Tag"
+          },
+          "target_tag": {
+            "type": "string",
+            "description": "目标新 Tag"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "target_image_uri": {
+            "type": "string",
+            "description": "新 Tag 完整地址"
+          },
+          "digest": {
+            "type": "string",
+            "description": "镜像 Digest"
+          }
+        }
+      }
     },
     {
       "code": "registry_cleanup_tags",
-      "name": "按策略清理镜像标签",
-      "category": "DevOps",
-      "version": "0.3.3",
-      "description": "按保留策略清理旧标签并自动跳过 K8s 活跃镜像"
+      "name": "镜像中心 · 安全清理过期 Tag",
+      "category": "容器镜像",
+      "version": "0.3.4",
+      "description": "按保留策略清理过期镜像 Tag，自动保护匹配正则与 K8s 线上在用镜像。",
+      "inputs_schema": {
+        "type": "object",
+        "required": [
+          "policy_id"
+        ],
+        "properties": {
+          "policy_id": {
+            "type": "integer",
+            "description": "已配置的保留清理策略 ID"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "默认 true 仅预演不删除"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "summary": {
+            "type": "string",
+            "description": "清理结果摘要"
+          },
+          "candidate_count": {
+            "type": "integer",
+            "description": "命中过期 Tag 数量"
+          }
+        }
+      }
     },
     {
       "code": "registry_sync_k8s_secret",
-      "name": "同步 K8s 拉取密钥",
-      "category": "DevOps",
-      "version": "0.3.3",
-      "description": "将镜像仓库凭据同步为 K8s ImagePullSecret"
+      "name": "镜像中心 · 同步 K8s PullSecret",
+      "category": "容器镜像",
+      "version": "0.3.4",
+      "description": "将镜像源拉取凭据同步或轮转为指定 Kubernetes 命名空间下的 dockerconfigjson Secret。",
+      "inputs_schema": {
+        "type": "object",
+        "required": [
+          "cluster"
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "cluster": {
+            "type": "string",
+            "description": "K8s 集群 slug 或 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "K8s Namespace，默认 default"
+          },
+          "secret_name": {
+            "type": "string",
+            "description": "Secret 名称，默认 aliyun"
+          },
+          "use_vpc": {
+            "type": "boolean",
+            "description": "是否使用 VPC 内网地址"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "description": "created / updated"
+          }
+        }
+      }
     }
   ],
   "triggers": [
     {
       "key": "push",
       "name": "镜像推送触发器",
-      "description": "当仓库推送匹配标签的新镜像时触发工作流"
+      "description": "当仓库推送匹配标签的新镜像时触发工作流",
+      "config_schema": {
+        "type": "object",
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "可选 Webhook 校验令牌"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "可选命名空间过滤"
+          },
+          "repository_pattern": {
+            "type": "string",
+            "description": "仓库名通配符，默认 *"
+          },
+          "tag_pattern": {
+            "type": "string",
+            "description": "Tag 正则表达式，默认 .*"
+          },
+          "registry_endpoint": {
+            "type": "string",
+            "description": "可选镜像源域名，用于拼接 image_ref"
+          }
+        }
+      },
+      "outputs_schema": {
+        "type": "object",
+        "properties": {
+          "image_ref": {
+            "type": "string",
+            "description": "完整镜像地址"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "仓库名称"
+          },
+          "tag": {
+            "type": "string",
+            "description": "镜像 Tag"
+          },
+          "digest": {
+            "type": "string",
+            "description": "镜像摘要"
+          }
+        }
+      }
     }
   ],
   "mcp_tools": [
     {
       "name": "registry_list_instances",
-      "description": "列出已配置的镜像仓库实例",
+      "description": "列出已启用的容器镜像源实例（阿里云 ACR 个人版/企业版及标准 OCI Registry）。",
       "input_schema": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "可选项目 ID"
+          }
+        }
       }
     },
     {
       "name": "registry_list_repositories",
-      "description": "列出指定实例下的镜像仓库",
+      "description": "列出指定镜像源与命名空间下的容器镜像仓库列表。",
       "input_schema": {
         "type": "object",
-        "required": [
-          "instance_id"
-        ]
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID，留空使用默认实例"
+          },
+          "instance_reference": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID 别名"
+          },
+          "instance_id": {
+            "type": "integer",
+            "description": "可选实例数字 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "命名空间"
+          },
+          "search": {
+            "type": "string",
+            "description": "可选仓库名关键词"
+          },
+          "project_id": {
+            "type": "integer",
+            "description": "可选项目 ID"
+          }
+        }
       }
     },
     {
       "name": "registry_list_tags",
-      "description": "列出指定镜像仓库的标签",
+      "description": "按推送时间倒序列出指定镜像仓库的 Tag 版本、Digest、体积与推送时间。",
       "input_schema": {
         "type": "object",
         "required": [
-          "instance_id",
-          "namespace",
           "repository"
-        ]
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "instance_reference": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID 别名"
+          },
+          "instance_id": {
+            "type": "integer",
+            "description": "可选实例数字 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "仓库名"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "返回条数上限，默认 30"
+          },
+          "project_id": {
+            "type": "integer",
+            "description": "可选项目 ID"
+          }
+        }
       }
     },
     {
       "name": "registry_get_image_detail",
-      "description": "查询镜像清单摘要与大小",
+      "description": "获取指定镜像 Tag 的架构列表、Layers 体积拆解、企业版安全漏洞扫描摘要及 K8s 线上引用列表。",
       "input_schema": {
         "type": "object",
         "required": [
-          "instance_id",
-          "namespace",
           "repository",
           "tag"
-        ]
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "instance_reference": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID 别名"
+          },
+          "instance_id": {
+            "type": "integer",
+            "description": "可选实例数字 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "仓库名"
+          },
+          "tag": {
+            "type": "string",
+            "description": "镜像 Tag"
+          },
+          "project_id": {
+            "type": "integer",
+            "description": "可选项目 ID"
+          }
+        }
       }
     },
     {
       "name": "registry_check_image_exists",
-      "description": "校验镜像标签是否存在",
+      "description": "排查 K8s ImagePullBackOff 时核实目标镜像 Tag 是否存在以及支持的 CPU 架构（amd64/arm64）。",
       "input_schema": {
         "type": "object",
         "required": [
-          "instance_id",
-          "namespace",
           "repository",
           "tag"
-        ]
+        ],
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID"
+          },
+          "instance_reference": {
+            "type": "string",
+            "description": "实例 slug、名称或 ID 别名"
+          },
+          "instance_id": {
+            "type": "integer",
+            "description": "可选实例数字 ID"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "命名空间"
+          },
+          "repository": {
+            "type": "string",
+            "description": "仓库名"
+          },
+          "tag": {
+            "type": "string",
+            "description": "镜像 Tag"
+          },
+          "project_id": {
+            "type": "integer",
+            "description": "可选项目 ID"
+          }
+        }
       }
+    }
+  ],
+  "cleanup_providers": [
+    {
+      "key": "audit_logs",
+      "name_zh": "容器镜像中心操作审计日志",
+      "name_en": "Container Registry Audit Logs",
+      "description_zh": "清理超过保留天数的镜像 Retag、Tag 删除、Webhook 触发与凭据签发审计日志。",
+      "description_en": "Delete container registry operation audit logs past retention.",
+      "default_enabled": true,
+      "default_retention_days": 90,
+      "min_retention_days": 7,
+      "max_retention_days": 3650,
+      "guard_note_zh": "仅清理历史操作审计日志，不会删除远端容器镜像 Tag 或保留策略配置。",
+      "guard_note_en": "Only deletes historical audit logs; remote image tags and policies remain untouched."
     }
   ]
 }
