@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
   Card,
@@ -770,7 +771,19 @@ export default function RegistryConsolePage() {
                     {(auditQuery.data ?? []).map((log) => (
                       <tr key={log.id} className="border-b border-divider-subtle">
                         <td className="px-4 py-3 tabular-nums text-text-tertiary">{formatRelative(log.created_at)}</td>
-                        <td className="px-4 py-3 text-text-primary">{log.operator_name}</td>
+                        <td className="px-4 py-3 text-text-primary">
+                          <span className="inline-flex items-center gap-1.5">
+                            {log.operator ? (
+                              <Avatar
+                                name={log.operator_name}
+                                src={log.operator_avatar_url}
+                                size={16}
+                                className="rounded-full"
+                              />
+                            ) : null}
+                            <span>{log.operator_name}</span>
+                          </span>
+                        </td>
                         <td className="px-4 py-3">
                           <Badge tone="gray" size="small">
                             {log.source}
