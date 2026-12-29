@@ -1,7 +1,7 @@
 {
   "id": "container_registry",
   "name": "容器镜像中心",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "通用容器镜像存储管理底座（Adapter 架构），首批完整支持阿里云 ACR 个人版与企业版（EE）及标准 OCI Registry，提供多源加密托管、1h 临时登录凭据签发、镜像层体积分析、K8s 线上引用防误删与 PullSecret 同步、安全清理保留策略、Push Webhook 自动触发、工作流组件与 AI MCP 工具。",
   "author": "TaskNexus",
   "homepage": "https://github.com/TaskNexus/tasknexus-plugin-container-registry",
@@ -26,12 +26,129 @@
     "entry": "tasknexus_container_registry.plugin:ContainerRegistryPlugin",
     "app_label": "container_registry",
     "python_path": "backend",
-    "requirements": "backend/requirements.txt"
+    "requirements": "backend/requirements.txt",
+    "binary": "bin/tasknexus-plugin-container-registry-worker"
   },
   "frontend": {
     "entry": "frontend/dist/index.js",
     "styles": [
       "frontend/dist/style.css"
     ]
-  }
+  },
+  "runtime": "http_worker",
+  "permissions": {
+    "container_registry.view": "REPORTER",
+    "container_registry.pull_token": "DEVELOPER",
+    "container_registry.operate": "DEVELOPER",
+    "container_registry.delete": "MAINTAINER",
+    "container_registry.manage": "OWNER"
+  },
+  "services": [
+    "registry.images",
+    "registry.auth"
+  ],
+  "api_mounts": [
+    "/api/container-registry"
+  ],
+  "components": [
+    {
+      "code": "registry_get_auth_token",
+      "name": "获取镜像仓库认证令牌",
+      "category": "DevOps",
+      "version": "1.0.0",
+      "description": "获取 OCI/ACR 拉取与推送凭据"
+    },
+    {
+      "code": "registry_verify_image",
+      "name": "校验镜像清单与平台",
+      "category": "DevOps",
+      "version": "1.0.0",
+      "description": "检查镜像标签存在性与摘要"
+    },
+    {
+      "code": "registry_retag_image",
+      "name": "镜像重新打标",
+      "category": "DevOps",
+      "version": "1.0.0",
+      "description": "通过 OCI v2 清单复制为镜像打新标签"
+    },
+    {
+      "code": "registry_cleanup_tags",
+      "name": "按策略清理镜像标签",
+      "category": "DevOps",
+      "version": "1.0.0",
+      "description": "按保留策略清理旧标签并自动跳过 K8s 活跃镜像"
+    },
+    {
+      "code": "registry_sync_k8s_secret",
+      "name": "同步 K8s 拉取密钥",
+      "category": "DevOps",
+      "version": "1.0.0",
+      "description": "将镜像仓库凭据同步为 K8s ImagePullSecret"
+    }
+  ],
+  "triggers": [
+    {
+      "key": "push",
+      "name": "镜像推送触发器",
+      "description": "当仓库推送匹配标签的新镜像时触发工作流"
+    }
+  ],
+  "mcp_tools": [
+    {
+      "name": "registry_list_instances",
+      "description": "列出已配置的镜像仓库实例",
+      "input_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "registry_list_repositories",
+      "description": "列出指定实例下的镜像仓库",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "instance_id"
+        ]
+      }
+    },
+    {
+      "name": "registry_list_tags",
+      "description": "列出指定镜像仓库的标签",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "namespace",
+          "repository"
+        ]
+      }
+    },
+    {
+      "name": "registry_get_image_detail",
+      "description": "查询镜像清单摘要与大小",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "namespace",
+          "repository",
+          "tag"
+        ]
+      }
+    },
+    {
+      "name": "registry_check_image_exists",
+      "description": "校验镜像标签是否存在",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "namespace",
+          "repository",
+          "tag"
+        ]
+      }
+    }
+  ]
 }
