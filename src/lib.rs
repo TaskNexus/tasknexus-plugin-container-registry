@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod aliyun;
 pub mod auth;
 pub mod cleanup;
+pub mod deletion;
 pub mod k8s_bridge;
 pub mod oci;
 pub mod retention;
@@ -27,6 +28,8 @@ use tower::Layer;
 use tower_http::cors::CorsLayer;
 use tower_http::normalize_path::{NormalizePath, NormalizePathLayer};
 use uuid::Uuid;
+
+pub use deletion::ensure_fk_on_delete_policies;
 
 use crate::adapters::{PROVIDER_ALIYUN_ENTERPRISE, RegistryAdapter, build_image_uri};
 use crate::auth::{
@@ -390,7 +393,7 @@ impl RegistryPluginState {
     }
 }
 
-fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
     let text = message.into();
     (status, Json(json!({ "detail": text, "error": text }))).into_response()
 }
@@ -747,7 +750,7 @@ pub fn build_router(state: Arc<RegistryPluginState>) -> Router {
             get(get_instance)
                 .put(update_instance)
                 .patch(update_instance)
-                .delete(delete_instance),
+                .delete(deletion::delete_instance),
         )
         .route(
             "/api/container-registry/instances/{instance_id}/test",
@@ -1431,53 +1434,6 @@ async fn update_instance(
         }
         Err((status, message)) => error_response(status, message),
     }
-}
-
-async fn delete_instance(
-    State(state): State<Arc<RegistryPluginState>>,
-    headers: HeaderMap,
-    Path(instance_id): Path<i64>,
-) -> Response {
-    let caller = match authenticate_caller(&headers, &state.internal_token) {
-        Ok(identity) => identity,
-        Err((status, message)) => return error_response(status, message),
-    };
-    if let Err((status, message)) =
-        require_registry_permission(&state.pool, &caller, PERMISSION_MANAGE, None).await
-    {
-        return error_response(status, message);
-    }
-    let instance = match fetch_instance_by_id(&state.pool, instance_id).await {
-        Ok(record) => record,
-        Err((status, message)) => return error_response(status, message),
-    };
-    if let Err(error) =
-        sqlx::query("DELETE FROM public.container_registry_registryinstance WHERE id = $1")
-            .bind(instance_id)
-            .execute(&state.pool)
-            .await
-    {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("删除容器镜像源失败：{error}"),
-        );
-    }
-    state
-        .record_audit(
-            None,
-            None,
-            Some(caller.user_id),
-            "console",
-            "",
-            "",
-            "",
-            "instance.delete",
-            &format!("移除容器镜像源 {}（{}）", instance.name, instance.slug),
-            true,
-            "",
-        )
-        .await;
-    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn test_instance(

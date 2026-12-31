@@ -1,7 +1,7 @@
 {
   "id": "container_registry",
   "name": "容器镜像中心",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "通用容器镜像存储管理底座（Adapter 架构），首批完整支持阿里云 ACR 个人版与企业版（EE）及标准 OCI Registry，提供多源加密托管、1h 临时登录凭据签发、镜像层体积分析、K8s 线上引用防误删与 PullSecret 同步、安全清理保留策略、Push Webhook 自动触发、工作流组件与 AI MCP 工具。",
   "author": "TaskNexus",
   "homepage": "https://github.com/TaskNexus/tasknexus-plugin-container-registry",
@@ -94,7 +94,7 @@
       "code": "registry_get_auth_token",
       "name": "镜像中心 · 签发临时登录凭据",
       "category": "容器镜像",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "description": "动态签发阿里云 ACR 1 小时短期登录用户名与 Token，替代静态明文密码。",
       "inputs_schema": {
         "type": "object",
@@ -135,7 +135,7 @@
       "code": "registry_verify_image",
       "name": "镜像中心 · 校验镜像与门禁",
       "category": "容器镜像",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "description": "校验目标镜像存在性、架构匹配与（企业版）高危漏洞门禁，输出不可变 Digest。",
       "inputs_schema": {
         "type": "object",
@@ -196,7 +196,7 @@
       "code": "registry_retag_image",
       "name": "镜像中心 · 零下载 Retag 晋升",
       "category": "容器镜像",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "description": "通过 OCI Manifest API 在服务端直接复制镜像打新 Tag，无需拉取重推。",
       "inputs_schema": {
         "type": "object",
@@ -246,7 +246,7 @@
       "code": "registry_cleanup_tags",
       "name": "镜像中心 · 安全清理过期 Tag",
       "category": "容器镜像",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "description": "按保留策略清理过期镜像 Tag，自动保护匹配正则与 K8s 线上在用镜像。",
       "inputs_schema": {
         "type": "object",
@@ -282,7 +282,7 @@
       "code": "registry_sync_k8s_secret",
       "name": "镜像中心 · 同步 K8s PullSecret",
       "category": "容器镜像",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "description": "将镜像源拉取凭据同步或轮转为指定 Kubernetes 命名空间下的 dockerconfigjson Secret。",
       "inputs_schema": {
         "type": "object",
