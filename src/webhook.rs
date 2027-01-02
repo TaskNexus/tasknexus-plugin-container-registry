@@ -380,6 +380,60 @@ pub fn evaluate_push_trigger(
     }))
 }
 
+const MAX_TASK_NAME_CHARS: usize = 255;
+
+fn truncate_task_name(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut prefix: String = text.chars().take(max_chars - 1).collect();
+    while prefix.ends_with([' ', '·', '-', '_', '/']) {
+        prefix.pop();
+    }
+    if prefix.is_empty() {
+        prefix = text.chars().take(max_chars - 1).collect();
+    }
+    prefix.push('…');
+    prefix
+}
+
+pub fn format_push_webhook_task_name(
+    repository: &str,
+    tag: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let shanghai = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let timestamp = now
+        .with_timezone(&shanghai)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    let target = format!("{}:{}", repository.trim(), tag.trim());
+    let tail = format!(" · {timestamp}");
+    let prefix = "镜像推送 · ";
+    let budget = MAX_TASK_NAME_CHARS
+        .saturating_sub(prefix.chars().count() + tail.chars().count())
+        .max(1);
+    let bounded_target = truncate_task_name(&target, budget);
+    truncate_task_name(&format!("{prefix}{bounded_target}{tail}"), MAX_TASK_NAME_CHARS)
+}
+
+pub fn build_push_webhook_workflow_payload(
+    event: &ParsedPushEvent,
+    image_ref: &str,
+    param_mapping: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (Value, String) {
+    let mut event_vars = Map::new();
+    event_vars.insert("image_ref".to_string(), json!(image_ref));
+    event_vars.insert("namespace".to_string(), json!(event.namespace));
+    event_vars.insert("repository".to_string(), json!(event.repository));
+    event_vars.insert("tag".to_string(), json!(event.tag));
+    event_vars.insert("digest".to_string(), json!(event.digest));
+    let workflow_params = map_event_params(&event_vars, param_mapping);
+    let task_name = format_push_webhook_task_name(&event.repository, &event.tag, now);
+    (workflow_params, task_name)
+}
+
 pub async fn start_host_workflow_task(
     state: &RegistryPluginState,
     workflow_id: i64,
@@ -396,6 +450,7 @@ pub async fn start_host_workflow_task(
     let mut request = state.http_client.post(&endpoint).json(&json!({
         "workflow_id": workflow_id,
         "name": task_name,
+        "source": "镜像推送",
         "context": workflow_params,
         "execution_metadata": {
             "registry_webhook_rule": rule_slug,
@@ -430,4 +485,20 @@ pub async fn start_host_workflow_task(
         .and_then(Value::as_i64)
         .unwrap_or(0);
     Ok(task_id)
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    #[test]
+    fn formats_push_webhook_task_name_with_unified_style() {
+        let now = chrono::Utc.with_ymd_and_hms(2026, 1, 2, 13, 30, 0).unwrap();
+        assert_eq!(
+            format_push_webhook_task_name("app/api", "v1.2.0", now),
+            "镜像推送 · app/api:v1.2.0 · 2026-01-02 21:30"
+        );
+    }
 }

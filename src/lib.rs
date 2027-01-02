@@ -22,7 +22,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tower::Layer;
 use tower_http::cors::CorsLayer;
@@ -48,8 +48,8 @@ use crate::k8s_bridge::{
 };
 use crate::retention::{execute_retention_policy, fetch_retention_policy_by_id};
 use crate::webhook::{
-    check_push_filters, evaluate_push_trigger, extract_webhook_token, map_event_params,
-    parse_push_webhook_payload, start_host_workflow_task,
+    build_push_webhook_workflow_payload, check_push_filters, evaluate_push_trigger,
+    extract_webhook_token, parse_push_webhook_payload, start_host_workflow_task,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3116,15 +3116,8 @@ async fn receive_webhook(
         &event.tag,
         false,
     );
-    let mut event_vars = Map::new();
-    event_vars.insert("image_ref".to_string(), json!(image_ref));
-    event_vars.insert("namespace".to_string(), json!(event.namespace));
-    event_vars.insert("repository".to_string(), json!(event.repository));
-    event_vars.insert("tag".to_string(), json!(event.tag));
-    event_vars.insert("digest".to_string(), json!(event.digest));
-    let workflow_params = map_event_params(&event_vars, &param_mapping);
-
-    let task_name = format!("[镜像推送] {}:{}", event.repository, event.tag);
+    let (workflow_params, task_name) =
+        build_push_webhook_workflow_payload(&event, &image_ref, &param_mapping, Utc::now());
     match start_host_workflow_task(
         &state,
         workflow_id,
